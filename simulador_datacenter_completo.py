@@ -843,11 +843,11 @@ D. BMS é autônomo; EMS pode ser redundante
         "C",  # 95. 6,5m altura: Inergen
         "C",  # 96. Sinais saída: cada porta e caminhos
         "C",  # 97. Risco fórmula: Impacto * Probabilidade
-        "C",  # 98. EMS vs BMS: EMS monitora, BMS monitora e controla
-        "C",  # 99. Adicionada para completar
-        "B",  # 100. Adicionada para completar
-        "A",  # 101. Adicionada para completar
-        "D"   # 102. Adicionada para completar
+        "C",  # 98. CFTV e gravador: ambos no UPS
+        "C",  # 99. Sinalização da rota de fuga em cada porta do caminho
+        "A",  # 100. Monitoramento: notar anormalidades a tempo
+        "C",  # 101. Alarmes com limites por gravidade e por tempo
+        "C"   # 102. EMS só monitora; BMS monitora e controla
     ]
     
     df = pd.DataFrame(questions)
@@ -860,8 +860,11 @@ D. BMS é autônomo; EMS pode ser redundante
 
 def initialize_session_state():
     """Inicializa o estado da sessão"""
+    if 'all_questions_df' not in st.session_state:
+        st.session_state.all_questions_df = extract_all_questions()
+
     if 'questions_df' not in st.session_state:
-        st.session_state.questions_df = extract_all_questions()
+        st.session_state.questions_df = st.session_state.all_questions_df
     
     if 'current_question' not in st.session_state:
         st.session_state.current_question = 0
@@ -885,14 +888,15 @@ def initialize_session_state():
         st.session_state.questions_order = list(range(len(st.session_state.questions_df)))
 
 def reset_quiz():
-    """Reinicia o quiz"""
+    """Reinicia o quiz e devolve o banco completo de perguntas."""
     st.session_state.current_question = 0
     st.session_state.user_answers = {}
     st.session_state.quiz_started = False
     st.session_state.quiz_finished = False
     st.session_state.start_time = None
-    if st.session_state.get('randomize_questions', False):
-        random.shuffle(st.session_state.questions_order)
+    st.session_state.questions_df = st.session_state.all_questions_df
+    st.session_state.questions_order = list(range(len(st.session_state.questions_df)))
+    _drop_stale_jump_keys(None)
 
 def calculate_score():
     """Calcula a pontuação do quiz"""
@@ -915,6 +919,16 @@ def format_time(seconds):
     seconds = int(seconds % 60)
     return f"{minutes:02d}:{seconds:02d}"
 
+def _drop_stale_jump_keys(active_key):
+    """Apaga seletores 'Ir para' de outras perguntas.
+
+    A key precisa mudar junto com a pergunta. Se ficar fixa, o Streamlit
+    ignora o índice novo e o valor antigo desfaz o clique em Próxima.
+    """
+    for key in list(st.session_state.keys()):
+        if isinstance(key, str) and key.startswith("jump_question_") and key != active_key:
+            del st.session_state[key]
+
 def main():
     initialize_session_state()
     
@@ -931,7 +945,7 @@ def main():
         st.header("⚙️ Configurações do Simulado")
         
         # Informações sobre o simulado completo
-        total_questions = len(st.session_state.questions_df)
+        total_questions = len(st.session_state.all_questions_df)
         st.success(f"🎯 **{total_questions} perguntas** disponíveis!")
         
         # Configurações do quiz
@@ -1035,15 +1049,19 @@ def main():
         6. **📚 Foque nos conceitos** - Normas, temperaturas, medidas, procedimentos
         """)
         
-        if st.button("🚀 Iniciar Simulado Completo", type="primary", use_container_width=True):
+        if st.button("🚀 Iniciar Simulado Completo", type="primary", use_container_width=True, key="start_quiz"):
             st.session_state.quiz_started = True
+            st.session_state.quiz_finished = False
+            st.session_state.current_question = 0
+            st.session_state.user_answers = {}
             st.session_state.start_time = datetime.now()
-            # Preservar as respostas corretas ao filtrar perguntas
-            full_df = st.session_state.questions_df
-            st.session_state.questions_df = full_df.head(num_questions).copy()
+            full_df = st.session_state.all_questions_df
+            n = min(int(num_questions), len(full_df))
+            st.session_state.questions_df = full_df.head(n).copy()
+            st.session_state.questions_order = list(range(n))
             if randomize:
-                st.session_state.questions_order = list(range(len(st.session_state.questions_df)))
                 random.shuffle(st.session_state.questions_order)
+            _drop_stale_jump_keys(None)
             st.rerun()
     
     # Quiz em andamento
@@ -1123,19 +1141,22 @@ def main():
         
         with col1:
             if st.session_state.current_question > 0:
-                if st.button("⬅️ Pergunta Anterior", use_container_width=True):
+                if st.button("⬅️ Pergunta Anterior", use_container_width=True, key="prev_question"):
                     st.session_state.current_question -= 1
                     st.rerun()
         
         with col2:
-            # Jump to specific question
+            # A key inclui a pergunta atual. Com uma key fixa, o Streamlit
+            # reaproveita o número antigo e este if desfaz o avanço da Próxima.
             if len(df) > 10:
-                jump_to = st.selectbox(
+                jump_key = f"jump_question_{st.session_state.current_question}"
+                _drop_stale_jump_keys(jump_key)
+                jump_to = int(st.selectbox(
                     "Ir para:",
-                    range(1, len(df) + 1),
+                    list(range(1, len(df) + 1)),
                     index=st.session_state.current_question,
-                    key="jump_question"
-                ) - 1
+                    key=jump_key,
+                )) - 1
                 if jump_to != st.session_state.current_question:
                     st.session_state.current_question = jump_to
                     st.rerun()
@@ -1150,11 +1171,11 @@ def main():
         
         with col4:
             if st.session_state.current_question < len(df) - 1:
-                if st.button("Próxima Pergunta ➡️", use_container_width=True):
+                if st.button("Próxima Pergunta ➡️", use_container_width=True, key="next_question"):
                     st.session_state.current_question += 1
                     st.rerun()
             else:
-                if st.button("🏁 Finalizar Simulado", type="primary", use_container_width=True):
+                if st.button("🏁 Finalizar Simulado", type="primary", use_container_width=True, key="finish_quiz"):
                     st.session_state.quiz_finished = True
                     st.rerun()
         
